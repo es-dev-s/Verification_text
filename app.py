@@ -9,6 +9,8 @@ POST /extract-text  — PDF / PNG / JPG / DOCX → raw_text + method + ocr_confi
 import os
 import sys
 import threading
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -17,9 +19,9 @@ _VENV_SITE = _ROOT / ".venv" / "Lib" / "site-packages"
 if _VENV_SITE.is_dir() and str(_VENV_SITE) not in sys.path:
     sys.path.insert(0, str(_VENV_SITE))
 
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, Response, request, render_template, jsonify
 
-from extractor.extract_any import extract_text_file
+from extractor.fast_extract import fast_extract_file
 
 app = Flask(__name__)
 
@@ -48,7 +50,14 @@ def _should_warm_ocr_here() -> bool:
     return __name__ != "__main__"
 
 
-if _should_warm_ocr_here():
+def _runs_ocr_here() -> bool:
+    """The public process only classifies and reads native text. Paddle stays in the sidecar."""
+    if os.environ.get("OCR_UPSTREAM") and os.environ.get("OCR_SERVICE") != "1":
+        return False
+    return _should_warm_ocr_here()
+
+
+if _runs_ocr_here():
     threading.Thread(target=_warm_ocr_in_background, name="ocr-warmup", daemon=True).start()
 
 for _stream in (sys.stdout, sys.stderr):
@@ -85,8 +94,9 @@ def add_cors_headers(response):
     return response
 
 
-@app.route("/extract-text", methods=["POST", "OPTIONS"])
-def extract_text():
+@app.route("/extract-text-fast", methods=["POST", "OPTIONS"])
+def extract_text_fast():
+    """Native PDF / DOCX. A scan returns needs_ocr and does not touch Paddle."""
     if request.method == "OPTIONS":
         return ("", 204)
 
@@ -105,8 +115,50 @@ def extract_text():
     temp_name = f"{uuid.uuid4().hex}{ext}"
     temp_path = os.path.join(UPLOAD_DIR, temp_name)
     uploaded.save(temp_path)
+    try:
+        result = fast_extract_file(temp_path, filename=original)
+        _safe_print(
+            f"[extract-fast] {original} | method={result.get('method')} | "
+            f"needs_ocr={result.get('needs_ocr')} | "
+            f"chars={len(result.get('raw_text') or '')}"
+        )
+        return jsonify(result)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": f"Extraction failed: {exc}"}), 400
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.route("/extract-text", methods=["POST", "OPTIONS"])
+def extract_text():
+    if request.method == "OPTIONS":
+        return ("", 204)
+    upstream = os.environ.get("OCR_UPSTREAM", "").rstrip("/")
+    if upstream and os.environ.get("OCR_SERVICE") != "1":
+        return _proxy_ocr(upstream)
+
+    uploaded = request.files.get("file") or request.files.get("pdf")
+    if not uploaded or uploaded.filename == "":
+        return jsonify({"error": "No file uploaded", "ok": False}), 400
+
+    original = uploaded.filename or "upload.bin"
+    _, ext = os.path.splitext(original.lower())
+    if ext not in ALLOWED_EXT:
+        return jsonify({
+            "ok": False,
+            "error": "Accepted formats: PDF, PNG, JPG, DOCX",
+        }), 400
+
+    temp_name = f"{uuid.uuid4().hex}{ext}"
+    temp_path = os.path.join(UPLOAD_DIR, temp_name)
+    uploaded.save(temp_path)
 
     try:
+        from extractor.extract_any import extract_text_file
+
         result = extract_text_file(temp_path, filename=original)
         _safe_print(
             f"[extract-text] {original} | method={result.get('method')} | "
@@ -120,6 +172,24 @@ def extract_text():
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+
+
+def _proxy_ocr(upstream: str):
+    """Forward a scan to the Paddle process. Waiting on that socket does not run OCR here."""
+    req = urllib.request.Request(
+        f"{upstream}/extract-text",
+        data=request.get_data(),
+        headers={"Content-Type": request.content_type or "application/octet-stream"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            body = resp.read()
+            return Response(body, status=resp.status, content_type="application/json")
+    except urllib.error.HTTPError as exc:
+        return Response(exc.read(), status=exc.code, content_type="application/json")
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": f"Extractor HTTP 502 ({exc})"}), 502
 
 
 def _safe_print(text: str) -> None:
