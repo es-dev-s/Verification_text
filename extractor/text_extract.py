@@ -9,8 +9,9 @@ cap and no OCR page budget.
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Callable, Optional
 
 from extractor.ocr import (
     OcrUnavailableError,
@@ -204,6 +205,35 @@ def _ocr_plan(
         }, f"Page {plan['page_number']}: {message}"
 
 
+PAGE_RETRY_DELAY_SEC = 1.0
+
+
+def _page_needs_retry(plan: dict[str, Any]) -> bool:
+    if plan.get("action") == "ocr_failed":
+        return True
+    return plan.get("action") == "ocr" and not plan.get("spans")
+
+
+def _ocr_plan_with_retry(
+    pdf_path: str,
+    plan: dict[str, Any],
+    *,
+    ocr_page: Optional[Callable[[str, dict[str, Any]], tuple[dict[str, Any], Optional[str]]]] = None,
+    delay_sec: float = PAGE_RETRY_DELAY_SEC,
+) -> tuple[dict[str, Any], str | None]:
+    """OCR one page; a page that failed or read no text is read once more."""
+    run = ocr_page or _ocr_plan
+    first, warning = run(pdf_path, plan)
+    if not _page_needs_retry(first):
+        return first, warning
+    if delay_sec:
+        time.sleep(delay_sec)
+    second, second_warning = run(pdf_path, plan)
+    if second.get("spans"):
+        return second, f"Page {plan['page_number']}: read on the second OCR pass"
+    return second, second_warning or warning
+
+
 def _fallback_plan(plan: dict[str, Any], reason: str) -> dict[str, Any]:
     """Use a scanned page's embedded text layer when our OCR could not read it."""
     return {
@@ -239,14 +269,14 @@ def _execute_plans(
 
     workers = max(1, min(len(ocr_indices), ocr_pool_size()))
     if workers == 1:
-        outcomes = [_ocr_plan(pdf_path, plans[index]) for index in ocr_indices]
+        outcomes = [_ocr_plan_with_retry(pdf_path, plans[index]) for index in ocr_indices]
     else:
         with ThreadPoolExecutor(
             max_workers=workers,
             thread_name_prefix="ocr-page",
         ) as page_pool:
             futures = [
-                page_pool.submit(_ocr_plan, pdf_path, plans[index])
+                page_pool.submit(_ocr_plan_with_retry, pdf_path, plans[index])
                 for index in ocr_indices
             ]
             outcomes = [future.result() for future in futures]
