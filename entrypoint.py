@@ -44,7 +44,7 @@ ocr_proc = subprocess.Popen(
         "--worker-class",
         "gthread",
         "--threads",
-        "2",
+        "1",
         "--timeout",
         timeout,
         "--graceful-timeout",
@@ -58,17 +58,19 @@ ocr_proc = subprocess.Popen(
     env=ocr_env,
 )
 health = f"http://127.0.0.1:{ocr_port}/health"
-for _ in range(90):
+deadline = time.time() + 180
+while time.time() < deadline:
     if ocr_proc.poll() is not None:
         sys.exit(ocr_proc.returncode or 1)
     try:
-        with urllib.request.urlopen(health, timeout=1) as resp:
+        with urllib.request.urlopen(health, timeout=2) as resp:
             if resp.status == 200:
                 break
     except Exception:
-        time.sleep(0.5)
+        time.sleep(1)
 else:
-    print("OCR sidecar did not open /health", flush=True)
+    print("OCR sidecar did not become ready", flush=True)
+    ocr_proc.terminate()
     sys.exit(1)
 
 os.environ["OCR_UPSTREAM"] = f"http://127.0.0.1:{ocr_port}"

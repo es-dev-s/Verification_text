@@ -26,14 +26,29 @@ from extractor.fast_extract import fast_extract_file
 app = Flask(__name__)
 
 
-def _warm_ocr_in_background() -> None:
-    """Load the Paddle engine pool once per worker so the first OCR request is not cold."""
+_OCR_READY = threading.Event()
+
+
+def _warm_ocr_blocking() -> None:
+    """Load Paddle before this process accepts a scan.
+
+    A background warm raced the first request and left the engine stuck
+    (C++ traceback, no response). The fast-read process never calls this.
+    """
     try:
         from extractor.ocr import warm_ocr_engine
 
-        warm_ocr_engine()
-    except Exception:
-        pass
+        status = warm_ocr_engine()
+        print(f"[ocr] warm {status}", flush=True)
+        if not status.get("available"):
+            print("[ocr] engine not available — refusing scans", flush=True)
+            sys.exit(1)
+        _OCR_READY.set()
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ocr] warm failed: {exc}", flush=True)
+        sys.exit(1)
 
 
 def _should_warm_ocr_here() -> bool:
@@ -58,7 +73,7 @@ def _runs_ocr_here() -> bool:
 
 
 if _runs_ocr_here():
-    threading.Thread(target=_warm_ocr_in_background, name="ocr-warmup", daemon=True).start()
+    _warm_ocr_blocking()
 
 for _stream in (sys.stdout, sys.stderr):
     reconfigure = getattr(_stream, "reconfigure", None)
@@ -81,6 +96,8 @@ def index():
 
 @app.route("/health", methods=["GET", "HEAD"])
 def health():
+    if os.environ.get("OCR_SERVICE") == "1" and not _OCR_READY.is_set():
+        return jsonify({"ok": False, "ocr": "loading"}), 503
     return jsonify({"ok": True})
 
 
