@@ -47,21 +47,23 @@ def extract_full_document(
     Returns normalized ``raw_text`` plus per-page ``source`` (native|ocr|empty|…)
     and ``ocr_confidence`` (0–100 average when OCR was used, else null).
     """
-    doc = open_pdf(pdf_path)
+    with _RENDER_LOCK:
+        doc = open_pdf(pdf_path)
     try:
         spans: list[dict[str, Any]] = []
         pages: list[dict[str, Any]] = []
         warnings: list[str] = []
         page_geom: dict[int, tuple[float, float]] = {}
-        document_page_count = doc.page_count
-
-        plans = _plan_pages(doc, use_ocr, warnings)
+        with _RENDER_LOCK:
+            document_page_count = doc.page_count
+            plans = _plan_pages(doc, use_ocr, warnings)
+            for page_index in range(document_page_count):
+                rect = doc[page_index].rect
+                page_geom[page_index + 1] = (float(rect.width), float(rect.height))
+        # Release the PDF lock before OCR workers render individual pages.
         page_results = _execute_plans(pdf_path, doc, plans, warnings)
 
         for page_index in range(document_page_count):
-            page = doc[page_index]
-            page_number = page_index + 1
-            page_geom[page_number] = (float(page.rect.width), float(page.rect.height))
             page_spans, report = page_results[page_index]
             spans.extend(page_spans)
             pages.append(report)
@@ -89,7 +91,8 @@ def extract_full_document(
             "warnings": warnings,
         }
     finally:
-        doc.close()
+        with _RENDER_LOCK:
+            doc.close()
 
 
 def _plan_pages(
