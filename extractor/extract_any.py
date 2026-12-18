@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+
 from extractor.docx_extract import extract_docx
 from extractor.image_extract import ocr_image_file
 from extractor.pdf_utils import reconstruct_text, spans_to_lines
