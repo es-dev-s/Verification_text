@@ -23,7 +23,7 @@ OCR uses **PaddleOCR** (installed via `requirements.txt`). First run downloads m
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `PADDLEOCR_WORKERS` | `min(2, physical_cores // 2)`, at least 1 | Number of PaddleOCR engines in the pool. Pages of one PDF and concurrent requests are OCR'd in parallel, one engine per page. Each engine holds its own copy of the models, so every extra worker costs extra RAM (roughly a few hundred MB). |
+| `PADDLEOCR_WORKERS` | 2 in Docker, 1–2 automatically outside Docker | Sets the number of independent OCR engines and, in Docker, the internal request threads. Match the backend worker's `OCR_CONCURRENCY` (default 2). Pages and requests share this pool. Each engine holds its own copy of the models and uses additional RAM. |
 | `PADDLEOCR_CPU_THREADS` | `physical_cores // (workers × gunicorn workers)`, at least 1 | CPU threads per engine. |
 | `PADDLEOCR_ENABLE_MKLDNN` | `auto` | oneDNN CPU acceleration. `1` forces on, `0` forces off. `auto` turns it on except on paddlepaddle 3.3.x, which crashes with oneDNN (use 3.2.2 from `requirements.txt` to get it). If oneDNN fails at load, warm-up or inference, the service falls back to oneDNN off automatically and logs `[ocr] ...`. |
 | `PADDLEOCR_DEVICE` | `auto` | `auto` uses the first GPU on a CUDA (`paddlepaddle-gpu`) build, otherwise CPU. `cpu`, `gpu` or `gpu:N` to pin it. A GPU that fails to load falls back to CPU. |

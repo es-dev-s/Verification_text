@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterator
 
 import fitz
@@ -196,7 +197,15 @@ def _cpu_threads(pool_size: int) -> int:
     configured = _env_int("PADDLEOCR_CPU_THREADS")
     if configured:
         return configured
-    return max(1, _physical_cores() // max(1, pool_size * _process_count()))
+    cores = _physical_cores()
+    # CPU affinity can expose the whole host even when a container has a quota.
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max" and int(quota) > 0 and int(period) > 0:
+            cores = min(cores, max(1, int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return max(1, cores // max(1, pool_size * _process_count()))
 
 
 def _gpu_available() -> bool:

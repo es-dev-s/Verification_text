@@ -34,6 +34,10 @@ os.environ.pop("GUNICORN_CMD_ARGS", None)
 ocr_env = os.environ.copy()
 ocr_env["OCR_SERVICE"] = "1"
 ocr_env.pop("OCR_UPSTREAM", None)
+# Match request slots to independent engines. The public server has its own threads.
+ocr_threads = str(max(1, int(ocr_env.get("PADDLEOCR_WORKERS") or "2")))
+ocr_env["PADDLEOCR_WORKERS"] = ocr_threads
+ocr_env["WEB_CONCURRENCY"] = "1"
 ocr_proc = subprocess.Popen(
     [
         gunicorn_path,
@@ -44,7 +48,7 @@ ocr_proc = subprocess.Popen(
         "--worker-class",
         "gthread",
         "--threads",
-        "1",
+        ocr_threads,
         "--timeout",
         timeout,
         "--graceful-timeout",
